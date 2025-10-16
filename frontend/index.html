@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ruta Turística Óptima</title>
+
+<!-- Mapbox CSS -->
+<link href="https://api.mapbox.com/mapbox-gl-js/v3.2.0/mapbox-gl.css" rel="stylesheet" />
+<script src="https://api.mapbox.com/mapbox-gl-js/v3.2.0/mapbox-gl.js"></script>
+
+<!-- Google Fonts -->
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+
+<style>
+  body, html { margin:0; padding:0; height:100%; font-family: 'Roboto', sans-serif; }
+  #map { width:100%; height:100vh; }
+
+  /* Panel de controles */
+  #controls {
+    position:absolute; top:20px; left:20px;
+    background:white; padding:20px;
+    z-index:10; border-radius:10px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    max-width:300px;
+  }
+
+  #controls h2 {
+    margin:0 0 10px 0; font-size:18px; color:#333;
+  }
+
+  #controls select {
+    width:100%; padding:8px;
+    margin-bottom:15px;
+    border-radius:5px; border:1px solid #ccc;
+    font-size:14px;
+  }
+
+  #controls button {
+    width:100%; padding:10px;
+    background-color:#007BFF; color:white;
+    font-size:16px; font-weight:500;
+    border:none; border-radius:5px;
+    cursor:pointer;
+    transition: background-color 0.3s;
+  }
+
+  #controls button:hover {
+    background-color:#0056b3;
+  }
+
+  #controls p {
+    font-size:12px; color:#666;
+  }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="controls">
+  <h2>Selecciona los lugares a visitar</h2>
+  <select id="selectLugares" multiple size="5">
+    <option value="1">Plaza de Armas</option>
+    <option value="2">Catedral de Puno</option>
+    <option value="3">Isla de los Uros</option>
+    <option value="4">Chucuito</option>
+  </select>
+  <button onclick="actualizarRutaUsuario()">Calcular ruta óptima</button>
+  <p>Puedes seleccionar varios lugares manteniendo presionada la tecla Ctrl (Windows) o Cmd (Mac).</p>
+</div>
+
+<script>
+mapboxgl.accessToken = 'pk.eyJ1IjoiZnJhbmtzLW1lbmRvemEiLCJhIjoiY21naXlidDBnMGR5bzJ3b3FheWZxOHBtNiJ9.q92MPXv-Es6vRB6rhNsPrg';
+
+const map = new mapboxgl.Map({
+  container:'map',
+  style:'mapbox://styles/mapbox/streets-v12',
+  center:[-70.023,-15.498],
+  zoom:12
+});
+
+map.addControl(new mapboxgl.NavigationControl());
+
+// Tráfico en tiempo real
+map.on('load', ()=>{
+    map.addSource('traffic', { type:'vector', url:'mapbox://mapbox.mapbox-traffic-v1' });
+    map.addLayer({
+        id:'traffic-layer',
+        type:'line',
+        source:'traffic',
+        'source-layer':'traffic',
+        layout:{ 'line-join':'round','line-cap':'round' },
+        paint:{
+            'line-color':['case',
+                ['==',['get','congestion'],'low'],'#00FF00',
+                ['==',['get','congestion'],'moderate'],'#FFFF00',
+                ['==',['get','congestion'],'heavy'],'#FF8000',
+                ['==',['get','congestion'],'severe'],'#FF0000',
+                '#000000'
+            ],
+            'line-width':3
+        }
+    });
+});
+
+var ubicacionUsuario = null;
+
+// Obtener ubicación del usuario
+if(navigator.geolocation){
+    navigator.geolocation.getCurrentPosition(function(position){
+        ubicacionUsuario = [position.coords.longitude, position.coords.latitude];
+        new mapboxgl.Marker({ color:'green' })
+            .setLngLat(ubicacionUsuario)
+            .setPopup(new mapboxgl.Popup().setText("Tu ubicación"))
+            .addTo(map);
+        map.setCenter(ubicacionUsuario);
+    });
+}else{
+    alert("Geolocalización no soportada por tu navegador.");
+}
+
+// Calcular ruta
+async function actualizarRutaUsuario(){
+    if(!ubicacionUsuario){ alert("No se detectó tu ubicación."); return; }
+
+    var select = document.getElementById("selectLugares");
+    var seleccionados = Array.from(select.selectedOptions).map(o=>parseInt(o.value));
+    if(seleccionados.length==0){ alert("Selecciona al menos un lugar."); return; }
+
+    let response = await fetch("http://127.0.0.1:8000/ruta-optima",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ ubicacion_usuario:ubicacionUsuario, seleccionados })
+    });
+    let data = await response.json();
+    let ruta = data.ruta;
+
+    let coordsStr = ruta.map(l=>l.coords.join(",")).join(";");
+
+    let url = `https://api.mapbox.com/directions/v5/mapbox/driving/${coordsStr}?geometries=geojson&access_token=${mapboxgl.accessToken}`;
+    let resp = await fetch(url);
+    let dataRuta = await resp.json();
+    let geometry = dataRuta.routes[0].geometry;
+
+    // Eliminar capa anterior si existe
+    if(map.getSource("ruta")){
+        map.removeLayer("ruta-line");
+        map.removeSource("ruta");
+    }
+
+    map.addSource("ruta",{ type:"geojson", data:{ type:"Feature", geometry:geometry } });
+    map.addLayer({ id:"ruta-line", type:"line", source:"ruta",
+                   layout:{ "line-join":"round", "line-cap":"round" },
+                   paint:{ "line-color":"#0000FF","line-width":4 } });
+
+    // Marcadores rojos para los lugares seleccionados
+    ruta.slice(1).forEach(l=>{
+        new mapboxgl.Marker({ color:'red' })
+            .setLngLat(l.coords)
+            .setPopup(new mapboxgl.Popup().setText(l.nombre))
+            .addTo(map);
+    });
+}
+</script>
+
+</body>
+</html>
